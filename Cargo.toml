@@ -1,0 +1,16 @@
+[package]
+name = "ld2416"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "ld2416-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.35"
+egui_plot = "0.36"
+serialport = "4.9"
+
+[profile.release]
+opt-level = 2

@@ -1,0 +1,11 @@
+# Rust
+/target
+
+# Python venv
+/.venv
+__pycache__/
+*.pyc
+
+# Артефакты реверса/сессии
+*.bin
+baseline.json
