@@ -57,7 +57,7 @@ impl Default for App {
 impl App {
     fn connect(&mut self) {
         self.link = Some(serial::open(&self.port, self.baud));
-        self.status = format!("подключено к {} @ {}", self.port, self.baud);
+        self.status = format!("подключение к {} @ {}…", self.port, self.baud);
         self.frames = 0;
         self.dist_hist.clear();
         self.energy_ceiling = 30.0;
@@ -77,6 +77,9 @@ impl App {
         }
         for ev in evs {
             match ev {
+                Event::Opened => {
+                    self.status = format!("подключено к {} @ {}", self.port, self.baud);
+                }
                 Event::Report(r) => {
                     self.frames += 1;
                     if self.dist_hist.len() == MAX_HIST {
@@ -148,10 +151,11 @@ impl eframe::App for App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("Порт:");
+                let ports = self.ports.clone();
                 egui::ComboBox::from_id_salt("port")
                     .selected_text(&self.port)
                     .show_ui(ui, |ui| {
-                        for p in &self.ports.clone() {
+                        for p in &ports {
                             ui.selectable_value(&mut self.port, p.clone(), p);
                         }
                     });
@@ -322,7 +326,6 @@ impl App {
                 "Энергия движения по дальности",
                 r.as_ref().map(|x| &x.sport_power),
                 Color32::from_rgb(240, 150, 70),
-                max_m,
                 target,
                 ceil,
             );
@@ -331,7 +334,6 @@ impl App {
                 "Энергия статики по дальности",
                 r.as_ref().map(|x| &x.static_power),
                 Color32::from_rgb(110, 190, 130),
-                max_m,
                 target,
                 ceil,
             );
@@ -395,12 +397,12 @@ fn gate_bars(
     title: &str,
     data: Option<&[f32; 16]>,
     color: Color32,
-    max_m: f32,
     target_m: Option<f32>,
     ceiling: f32,
 ) {
     ui.label(RichText::new(title).strong());
-    let step = (max_m / 16.0) as f64; // ширина одной дальностной ячейки, м
+    // gate — фиксированные аппаратные бины, ось не зависит от настройки maxDistance
+    let step = protocol::GATE_M as f64;
     let bars: Vec<Bar> = (0..16)
         .map(|i| {
             let h = data.map(|d| d[i] as f64).unwrap_or(0.0);
@@ -410,7 +412,7 @@ fn gate_bars(
     Plot::new(title)
         .height(140.0)
         .include_x(0.0)
-        .include_x(max_m as f64)
+        .include_x(16.0 * step)
         .include_y(0.0)
         .include_y(ceiling as f64)
         .x_axis_label("дистанция, м")

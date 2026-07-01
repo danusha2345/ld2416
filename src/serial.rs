@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::protocol::{self, ConfigReply, Frame, Report};
 
 pub enum Event {
+    Opened,
     Report(Report),
     Config(ConfigReply),
     Error(String),
@@ -20,6 +21,7 @@ pub struct Link {
     pub events: Receiver<Event>,
     cmd_tx: Sender<Vec<u8>>,
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Link {
@@ -31,6 +33,11 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // дождаться потока (≤ таймаут чтения), иначе порт остаётся занят
+        // и мгновенный реконнект даёт «device busy»
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -41,7 +48,7 @@ pub fn open(port: &str, baud: u32) -> Link {
     let stop_thread = stop.clone();
     let port = port.to_string();
 
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let mut sp = match serialport::new(&port, baud)
             .timeout(Duration::from_millis(100))
             .open()
@@ -53,6 +60,7 @@ pub fn open(port: &str, baud: u32) -> Link {
                 return;
             }
         };
+        let _ = ev_tx.send(Event::Opened);
 
         let mut buf: Vec<u8> = Vec::with_capacity(4096);
         let mut tmp = [0u8; 512];
@@ -101,6 +109,7 @@ pub fn open(port: &str, baud: u32) -> Link {
         events: ev_rx,
         cmd_tx,
         stop,
+        thread: Some(thread),
     }
 }
 

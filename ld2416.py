@@ -7,8 +7,9 @@ LD2416 sniffer — снимает сырой UART-поток радара HLK-LD
 Декод полей — best-effort по аналогии с семейством LD2410/LD2412;
 если LD2416 отличается, сырой hex всё равно виден.
 
-Питание модуля: VCC = 5 В (4.7–5.3 В), логика UART 3.3 В, 115200 8N1.
-Пины: 1=RX  2=VCC(5V)  3=OUT  4=GND  5=TX.
+Питание: по даташиту VCC = 5 В, но проверенный экземпляр стабильно работает
+от 3.3 В, а на 5 В сильно греется — питаем 3.3 В. Логика UART 3.3 В, 115200 8N1.
+Пины: 1=RX  2=VCC  3=OUT  4=GND  5=TX.
 Для приёма нужен только: TX датчика(5) -> RX адаптера, GND общий.
 
 Usage:
@@ -90,6 +91,10 @@ def find_frame(buf: bytearray):
     if len(body) < 2:
         return None, None, start  # ждём длину
     length = body[0] | (body[1] << 8)
+    if length > 512:
+        # мусорная длина (заголовок в шуме) — иначе вечно ждали бы «остаток
+        # кадра» и буфер рос бы без предела; сдвиг на 1 за заголовок
+        return None, None, start + 1
     need = 2 + length + 4  # len(2) + payload + tail(4)
     if len(body) < need:
         return None, None, start  # ждём остаток кадра
@@ -155,8 +160,9 @@ def main():
             else:
                 # тишина: помочь продиагностировать подключение
                 if not silent_warned and time.time() - last_data > 3:
-                    print("[!] 3с тишины — проверь: VCC=5В, крест TX датчика(5)"
-                          "->RX адаптера, GND общий, baud (--baud 256000?)")
+                    print("[!] 3с тишины — проверь: питание (наш экземпляр — "
+                          "3.3В, НЕ 5В), крест TX датчика(5)->RX адаптера, "
+                          "GND общий, baud (--baud 256000?)")
                     silent_warned = True
     except KeyboardInterrupt:
         print("\n[i] выход")

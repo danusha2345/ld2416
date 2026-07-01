@@ -6,6 +6,15 @@ pub const DATA_TAIL: [u8; 4] = [0xF8, 0xF7, 0xF6, 0xF5];
 pub const CFG_HEAD: [u8; 4] = [0xFD, 0xFC, 0xFB, 0xFA];
 pub const CFG_TAIL: [u8; 4] = [0x04, 0x03, 0x02, 0x01];
 
+/// Самый длинный реальный payload — 101 байт (отчёт); больше = мусорная длина.
+const MAX_PAYLOAD: usize = 512;
+
+/// Ширина одной дальностной зоны (gate), м. Допущение: 16 зон — фиксированные
+/// аппаратные бины, покрывающие весь диапазон maxDistance (10.5 м / 16), а не
+/// доля от настроенного максимума. Не подтверждено на живом датчике: проверить,
+/// поставив маленькую maxDistance и глядя, уедет ли бар от неподвижной цели.
+pub const GATE_M: f32 = 10.5 / 16.0;
+
 /// Разобранный отчётный кадр данных (payload = 101 байт).
 #[derive(Clone, Debug, Default)]
 pub struct Report {
@@ -92,6 +101,10 @@ pub fn drain_frames(buf: &mut Vec<u8>) -> Vec<Frame> {
             break; // ждём длину
         }
         let len = buf[4] as usize | (buf[5] as usize) << 8;
+        if len > MAX_PAYLOAD {
+            buf.drain(..1); // мусорная длина — не ждать её вечно, сдвиг на 1
+            continue;
+        }
         let total = 6 + len + 4;
         if buf.len() < total {
             break; // ждём остаток кадра
@@ -150,7 +163,7 @@ pub struct SensorParams {
     pub delay_time_s: u16,     // 0..65535
     pub sport_modulus: u16,    // чувствительность движения (60/70/80/100)
     pub wall_mount: bool,      // true=настенный(1), false=потолочный(0)
-    pub static_doors_m: [f32; 16], // пороги статики по gate, метры (×10)
+    pub static_doors: [f32; 16], // пороги чувствительности статики по gate, уровень (×10)
 }
 
 pub fn cmd_set_params(pr: &SensorParams) -> Vec<u8> {
@@ -160,7 +173,7 @@ pub fn cmd_set_params(pr: &SensorParams) -> Vec<u8> {
     push(&mut d, pr.delay_time_s);
     push(&mut d, pr.sport_modulus);
     push(&mut d, if pr.wall_mount { 1 } else { 0 });
-    for g in pr.static_doors_m.iter() {
+    for g in pr.static_doors.iter() {
         push(&mut d, (g * 10.0).round() as u16);
     }
     build_config_frame([0xA5, 0x00], &d)
@@ -200,7 +213,7 @@ fn parse_params_reply(p: &[u8]) -> Option<SensorParams> {
         delay_time_s: u16le(p, 6),
         sport_modulus: u16le(p, 8),
         wall_mount: u16le(p, 10) == 1,
-        static_doors_m: doors,
+        static_doors: doors,
     })
 }
 
@@ -210,7 +223,8 @@ pub fn parse_config(p: &[u8]) -> ConfigReply {
     }
     let ack_ok = |p: &[u8]| p.len() >= 4 && p[2] == 0 && p[3] == 0;
     match [p[0], p[1]] {
-        [0x00, 0x01] => ConfigReply::Version(ascii_printable(&p[2.min(p.len())..])),
+        // версия — ASCII в payload[6..12] (HLKRadarTool: hex-символы 24..36 кадра)
+        [0x00, 0x01] => ConfigReply::Version(ascii_printable(p.get(6..12).unwrap_or(&[]))),
         [0x11, 0x01] => ConfigReply::Serial(
             p.get(6..8)
                 .map(|b| format!("{:02X}{:02X}", b[0], b[1]))
@@ -230,10 +244,8 @@ mod tests {
     #[test]
     fn parse_real_payload() {
         // реальный кадр (первый из dump_5v.bin): presence=1, dist=0x0034=52см
-        let hex = "01340 0ffff".replace(' ', "");
-        let _ = hex;
         let mut p = vec![0x01u8, 0x34, 0x00, 0xff, 0xff];
-        p.extend(std::iter::repeat(0u8).take(96)); // добить до 101
+        p.extend(std::iter::repeat_n(0u8, 96)); // добить до 101
         let r = parse_report(&p).unwrap();
         assert!(r.presence);
         assert_eq!(r.distance_cm, 52);
@@ -254,7 +266,7 @@ mod tests {
             delay_time_s: 5,
             sport_modulus: 80,
             wall_mount: true,
-            static_doors_m: [0.0; 16],
+            static_doors: [0.0; 16],
         };
         let f = cmd_set_params(&pr);
         // FD FC FB FA | 2A 00 | A5 00 | ...42... | 04 03 02 01  => 10+40
@@ -275,11 +287,37 @@ mod tests {
     }
 
     #[test]
+    fn drain_resyncs_on_bogus_len() {
+        // заголовок с мусорной длиной 0xFFFF, следом валидный кадр
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&DATA_HEAD);
+        buf.extend_from_slice(&[0xFF, 0xFF]);
+        buf.extend_from_slice(&DATA_HEAD);
+        buf.extend_from_slice(&[0x65, 0x00]);
+        buf.extend(std::iter::repeat_n(0u8, 101));
+        buf.extend_from_slice(&DATA_TAIL);
+        let frames = drain_frames(&mut buf);
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(&frames[0], Frame::Data(p) if p.len() == 101));
+    }
+
+    #[test]
+    fn parse_version_reply() {
+        // payload: reply(00 01) + status(00 00) + 2 байта + ASCII[6]
+        let mut p = vec![0x00u8, 0x01, 0x00, 0x00, 0x00, 0x00];
+        p.extend_from_slice(b"V1.2.3");
+        match parse_config(&p) {
+            ConfigReply::Version(v) => assert_eq!(v, "V1.2.3"),
+            other => panic!("не Version: {other:?}"),
+        }
+    }
+
+    #[test]
     fn drain_one_data_frame() {
         let mut buf = Vec::new();
         buf.extend_from_slice(&DATA_HEAD);
         buf.extend_from_slice(&[0x65, 0x00]); // len 101
-        buf.extend(std::iter::repeat(0u8).take(101));
+        buf.extend(std::iter::repeat_n(0u8, 101));
         buf.extend_from_slice(&DATA_TAIL);
         let frames = drain_frames(&mut buf);
         assert_eq!(frames.len(), 1);
