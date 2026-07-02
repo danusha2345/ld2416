@@ -347,11 +347,12 @@ impl App {
 
     /// Полукруглый радар ±60° с маркером цели на дистанции (угол не измеряется — по оси).
     fn radar(&self, ui: &mut egui::Ui, r: Option<&Report>, max_m: f32) {
-        let desired = Vec2::new(ui.available_width(), 170.0);
+        let desired = Vec2::new(ui.available_width(), 300.0);
         let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
         let p = ui.painter_at(rect);
         let origin = egui::pos2(rect.center().x, rect.bottom() - 8.0);
-        let radius = (rect.height() - 16.0).min(rect.width() / 2.0 - 8.0);
+        // −34 сверху: место под подпись дальней границы, чтобы её не срезало клипом
+        let radius = (rect.height() - 34.0).min(rect.width() / 2.0 - 8.0);
         let grid = Stroke::new(1.0, Color32::from_gray(70));
 
         // сектор ±60° (полный размах 120°)
@@ -383,10 +384,10 @@ impl App {
         }
         // подпись дальней границы
         p.text(
-            origin + Vec2::new(0.0, -radius - 2.0),
+            origin + Vec2::new(0.0, -radius - 6.0),
             egui::Align2::CENTER_BOTTOM,
             format!("{max_m:.1} м"),
-            egui::FontId::proportional(12.0),
+            egui::FontId::proportional(14.0),
             Color32::GRAY,
         );
     }
