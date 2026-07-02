@@ -199,6 +199,13 @@ fn ascii_printable(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Строковые ответы (версия, серийник): payload = [cmd(2)][status(2)][len(2)][ASCII…].
+/// Подтверждено живым датчиком: версия «v1.0.4» (len=6), серийник «FFFFFFFF» (len=8).
+fn ascii_field(p: &[u8]) -> String {
+    let len = if p.len() >= 6 { u16le(p, 4) as usize } else { 0 };
+    ascii_printable(p.get(6..6 + len).unwrap_or(&[]))
+}
+
 fn parse_params_reply(p: &[u8]) -> Option<SensorParams> {
     // payload = reply_cmd(2) + status(2) + [maxDist,delay,sport,install](8) + 16×door(32) = 44
     if p.len() < 44 {
@@ -223,13 +230,8 @@ pub fn parse_config(p: &[u8]) -> ConfigReply {
     }
     let ack_ok = |p: &[u8]| p.len() >= 4 && p[2] == 0 && p[3] == 0;
     match [p[0], p[1]] {
-        // версия — ASCII в payload[6..12] (HLKRadarTool: hex-символы 24..36 кадра)
-        [0x00, 0x01] => ConfigReply::Version(ascii_printable(p.get(6..12).unwrap_or(&[]))),
-        [0x11, 0x01] => ConfigReply::Serial(
-            p.get(6..8)
-                .map(|b| format!("{:02X}{:02X}", b[0], b[1]))
-                .unwrap_or_default(),
-        ),
+        [0x00, 0x01] => ConfigReply::Version(ascii_field(p)),
+        [0x11, 0x01] => ConfigReply::Serial(ascii_field(p)),
         [0xA4, 0x01] => parse_params_reply(p).map(ConfigReply::Params).unwrap_or(ConfigReply::Other),
         [0xA5, 0x01] => ConfigReply::Ack { which: "set_params", ok: ack_ok(p) },
         [0xA1, 0x01] => ConfigReply::Ack { which: "set_band", ok: ack_ok(p) },
@@ -303,13 +305,31 @@ mod tests {
 
     #[test]
     fn parse_version_reply() {
-        // payload: reply(00 01) + status(00 00) + 2 байта + ASCII[6]
-        let mut p = vec![0x00u8, 0x01, 0x00, 0x00, 0x00, 0x00];
-        p.extend_from_slice(b"V1.2.3");
+        // реальный ответ живого датчика: reply(00 01) + status(00 00) + len(06 00) + "v1.0.4"
+        let mut p = vec![0x00u8, 0x01, 0x00, 0x00, 0x06, 0x00];
+        p.extend_from_slice(b"v1.0.4");
         match parse_config(&p) {
-            ConfigReply::Version(v) => assert_eq!(v, "V1.2.3"),
+            ConfigReply::Version(v) => assert_eq!(v, "v1.0.4"),
             other => panic!("не Version: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_serial_reply() {
+        // реальный ответ живого датчика: reply(11 01) + status(00 00) + len(08 00) + "FFFFFFFF"
+        let mut p = vec![0x11u8, 0x01, 0x00, 0x00, 0x08, 0x00];
+        p.extend_from_slice(b"FFFFFFFF");
+        match parse_config(&p) {
+            ConfigReply::Serial(s) => assert_eq!(s, "FFFFFFFF"),
+            other => panic!("не Serial: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ascii_field_clamps_bogus_len() {
+        // len больше фактических данных — не паникуем, отдаём пусто
+        let p = [0x11u8, 0x01, 0x00, 0x00, 0xFF, 0x00, b'A'];
+        assert!(matches!(parse_config(&p), ConfigReply::Serial(s) if s.is_empty()));
     }
 
     #[test]
